@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Capturas e logs de debug (~148 MB)
+debug/
+recomendacoes_colab.txt
+
+# Indices e configuracoes locais de ferramentas/agentes
+.agents/
+.codegraph/
+graphify-out/
+AGENTS.md
+.geminiignore
+
+# Temporarios e logs
+*.log
+*.dmp
+*.tmp
+*.bak
