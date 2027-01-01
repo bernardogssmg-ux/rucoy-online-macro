@@ -126,9 +126,7 @@ def evaluate_capture_triggers(
     if normal_training:
         state.last_normal_training_ts = now_mono
     in_target_transition = (
-        not has_target
-        and not walk_status
-        and not action_lock
+        not normal_training
         and target_age < cfg.target_stuck_sec
         and (now_mono - state.last_normal_training_ts) <= cfg.target_transition_grace_sec
     )
@@ -157,9 +155,11 @@ def evaluate_capture_triggers(
     if has_loop:
         triggers.append("action_loop")
 
+    wants_walk = action_lock in ("walk", "migrate") or "Procurando chão livre" in last_reason
     no_walk_now = (
         macro_running
         and not has_target
+        and wants_walk
         and (
             ("walk_points" in internal_state and len(internal_state.get("walk_points") or []) == 0)
             or "Procurando chão livre" in last_reason
@@ -172,8 +172,16 @@ def evaluate_capture_triggers(
     if state.no_walk_streak >= 2 and _cooldown_ok("no_walk_path"):
         triggers.append("no_walk_path")
 
-    wall_tokens = ("Parede ->", "Sem saída", "Preso:", "Procurando chão livre")
-    wall_avoid_now = macro_running and any(tok in walk_status or tok in last_reason for tok in wall_tokens)
+    wall_tokens = ("Parede ->", "Sem saída", "Procurando chão livre")
+    wall_avoid_now = (
+        macro_running
+        and not normal_training
+        and action_lock != "breakout"
+        and (
+            any(tok in walk_status for tok in wall_tokens if not (has_target and tok == "Sem saída"))
+            or (not has_target and any(tok in last_reason for tok in wall_tokens))
+        )
+    )
     if wall_avoid_now:
         state.wall_avoid_streak += 1
     else:
@@ -395,6 +403,10 @@ def main(argv: list[str] | None = None) -> int:
         only_on_error=not args.all_changes,
     )
     state = MonitorState()
+    init_live = read_json_safe(LIVE_STATE_PATH)
+    init_errors = (init_live or {}).get("recent_errors") or []
+    if init_errors:
+        state.last_error_ts_seen = str(init_errors[-1].get("timestamp", ""))
 
     stop_requested = False
 

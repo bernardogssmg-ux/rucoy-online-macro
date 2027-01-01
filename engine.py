@@ -159,6 +159,7 @@ class TrainerEngine:
         self._pending_attack_slot: tuple[int, int] | None = None
         self._pending_attack_clicks: int = 0
         self._pending_attack_hp: float | None = None
+        self._slot_click_counts: dict[tuple[int, int], tuple[int, float]] = {}
         self._last_mob_click_slot: tuple[int, int] | None = None
         self._last_mob_click_time: float = -1e9
         self._last_mob_click_dist: float = 0.0
@@ -335,6 +336,8 @@ class TrainerEngine:
         if self._walk_box_seen and frame.walk_box is None and elapsed >= 0.12:
             if m_frame >= self.config.min_motion_score:
                 return "walking"
+            if bool(frame.terrain_sig) and m_total < self.config.min_motion_score:
+                return "blocked"
             if self._walk_moving or self._walk_peak_motion >= self.config.min_motion_score:
                 return "arrived"
             return "blocked"
@@ -725,6 +728,7 @@ class TrainerEngine:
             self._pending_attack_clicks = 0
             self._pending_attack_hp = None
             self._pending_attack_xy = None
+            self._slot_click_counts.clear()
             self._last_mob_click_slot = None
             self._last_mob_click_xy = None
             self._last_mob_click_sig = None
@@ -800,6 +804,23 @@ class TrainerEngine:
                 bx, by = frame.back_button
                 return Action("hud_click", bx, by, reason="Tela desconectado/longe -> clicando em Voltar")
             return Action("none", reason="Tela desconectado/longe -> aguardando voltar...")
+
+        if getattr(frame, "is_dead_screen", False):
+            self._hud_lost_frames = 0
+            self._hud_lost_since = None
+            self._had_target = False
+            self._strong_kill_active = False
+            self._swap_step = 0
+            self._swap_target_xy = None
+            self._migrate_steps_left = 0
+            self._breakout = False
+            self._pk_fleeing = False
+            self._pk_breakout = False
+            self._player_evading = False
+            self._unreachable_fleeing = False
+            self._slot_click_counts.clear()
+            self._clear_walk_state()
+            return Action("none", reason="Personagem morreu! (tela Respawn)", alert=True)
 
         if not frame.hud_present:
             self._skill2_on = False
@@ -1189,6 +1210,38 @@ class TrainerEngine:
                         return True
             return False
 
+        def _is_walk_ray_blocked_by_enemy(tx: float, ty: float) -> bool:
+            if not frame.enemies:
+                return False
+            cx, cy = frame.width / 2.0, frame.height / 2.0
+            vx, vy = tx - cx, ty - cy
+            len_sq = vx * vx + vy * vy
+            if len_sq < 1.0:
+                return False
+            tile = max(1.0, frame.tile_px)
+            max_perp = tile * 0.55
+            for e2 in frame.enemies:
+                if e2.dist_tiles > 2.2:
+                    continue
+                if hypot(tx - e2.x, ty - e2.y) <= max_perp:
+                    return True
+                t = ((e2.x - cx) * vx + (e2.y - cy) * vy) / len_sq
+                if 0.0 < t < 1.0:
+                    if hypot(e2.x - (cx + t * vx), e2.y - (cy + t * vy)) <= max_perp:
+                        return True
+            if abs(vx) >= tile * 0.45 and abs(vy) >= tile * 0.45:
+                hx_p = cx + (tile if vx > 0 else -tile)
+                hy_p = cy + (tile if vy > 0 else -tile)
+                h_blocked = any(hypot(e2.x - hx_p, e2.y - cy) <= max_perp for e2 in frame.enemies if e2.dist_tiles <= 1.55) or any(
+                    hypot(bx - hx_p, by - cy) <= tile * 0.65 for bx, by in frame.blocked_points
+                )
+                v_blocked = any(hypot(e2.x - cx, e2.y - hy_p) <= max_perp for e2 in frame.enemies if e2.dist_tiles <= 1.55) or any(
+                    hypot(bx - cx, by - hy_p) <= tile * 0.65 for bx, by in frame.blocked_points
+                )
+                if h_blocked and v_blocked:
+                    return True
+            return False
+
         def _emit_safe_walk(status_prefix: str = "", alert: bool = False) -> Action:
             self._prune_blocked_dirs(now)
 
@@ -1265,6 +1318,8 @@ class TrainerEngine:
                         if any(hypot(wx - bx, wy - by) < blk_rad for bx, by in frame.blocked_points):
                             continue
                         if _is_point_behind_wall(wx, wy):
+                            continue
+                        if _is_walk_ray_blocked_by_enemy(wx, wy):
                             continue
                     reach_tiles = hypot(wx - cx, wy - cy) / tile
                     entries.append((candidate_idx, wx, wy, reach_tiles))
@@ -1458,6 +1513,7 @@ class TrainerEngine:
             self._pending_attack_clicks = 0
             self._pending_attack_hp = None
             self._pending_attack_xy = None
+            self._slot_click_counts.clear()
             self._last_mob_click_slot = None
             self._last_mob_click_xy = None
             self._last_mob_click_sig = None
@@ -2159,6 +2215,7 @@ class TrainerEngine:
             self._pending_attack_clicks = 0
             self._pending_attack_hp = None
             self._pending_attack_xy = None
+            self._slot_click_counts.clear()
             self._last_mob_click_slot = None
             self._last_mob_click_xy = None
             self._last_mob_click_sig = None
@@ -2548,6 +2605,7 @@ class TrainerEngine:
             if pending_mob is not None and pending_mob.hp_pct < self._pending_attack_hp - 0.01:
                 self._pending_attack_hp = pending_mob.hp_pct
                 self._pending_attack_clicks = 0
+                self._slot_click_counts.pop(self._pending_attack_slot, None)
 
         # Se clicou 2x no mesmo slot (4x se acabou de nascer) sem o jogo abrir a caixa vermelha de alvo, e cenario -> sai do local
         if (
@@ -2557,6 +2615,7 @@ class TrainerEngine:
         ):
             failed_slot = self._pending_attack_slot
             self._blacklist_slot(failed_slot, now + 25.0)
+            self._slot_click_counts.pop(failed_slot, None)
             self._pending_attack_slot = None
             self._pending_attack_clicks = 0
             self._pending_attack_hp = None
@@ -2609,6 +2668,10 @@ class TrainerEngine:
             ):
                 return Action("none", reason="Aguardando confirmação do alvo...")
             if walk_just_arrived or (now - self._last_click) >= self.config.click_cooldown:
+                stale_slots = [k for k, (_, ts) in self._slot_click_counts.items() if (now - ts) > 8.0]
+                for k in stale_slots:
+                    del self._slot_click_counts[k]
+                prev_cnt, _ = self._slot_click_counts.get(slot, (0, 0.0))
                 stationary_retry = (
                     slot == self._pending_attack_slot
                     and (
@@ -2617,13 +2680,15 @@ class TrainerEngine:
                         < frame.tile_px * 0.45
                     )
                 )
+                new_cnt = prev_cnt + 1
+                self._slot_click_counts[slot] = (new_cnt, now)
                 if stationary_retry:
-                    self._pending_attack_clicks += 1
+                    self._pending_attack_clicks = new_cnt
                     if self._pending_attack_hp is None or cand.hp_pct < self._pending_attack_hp:
                         self._pending_attack_hp = cand.hp_pct
                 else:
                     self._pending_attack_slot = slot
-                    self._pending_attack_clicks = 1
+                    self._pending_attack_clicks = new_cnt
                     self._pending_attack_hp = cand.hp_pct
                     self._pending_attack_xy = (float(cand.x), float(cand.y))
                 click_x, click_y = _aim_point(cand, for_walk=False)

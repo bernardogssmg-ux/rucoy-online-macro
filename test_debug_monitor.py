@@ -444,6 +444,107 @@ class TestDebugLogAndMonitor(unittest.TestCase):
         )
         self.assertIn("stuck_timeout", t_stuck_tgt)
 
+    def test_monitor_suppresses_false_no_walk_wall_and_transition_stuck(self) -> None:
+        cfg = MonitorConfig(
+            interval_sec=5.0,
+            stuck_sec=30.0,
+            anomaly_cooldown_sec=30.0,
+            wall_loop_ticks=3,
+            target_transition_grace_sec=10.0,
+            target_stuck_sec=435.0,
+        )
+        state = MonitorState(last_change_ts=100.0)
+        thumb = frame_thumbnail(_solid_image((25, 45, 25)))
+        state.last_seen_thumb = thumb
+
+        # 1) Normal training -> immediate transition into sword_swap/migrate within grace window
+        evaluate_capture_triggers(
+            now_mono=140.0,
+            cur_thumb=thumb,
+            state=state,
+            cfg=cfg,
+            live_data={
+                "internal_state": {
+                    "running": True,
+                    "has_target": True,
+                    "target_age_sec": 40.0,
+                    "walk_status": "",
+                    "action_lock": "",
+                }
+            },
+        )
+        t_swap, _ = evaluate_capture_triggers(
+            now_mono=145.0,
+            cur_thumb=thumb,
+            state=state,
+            cfg=cfg,
+            live_data={
+                "internal_state": {
+                    "running": True,
+                    "has_target": False,
+                    "target_age_sec": 0.0,
+                    "walk_status": "",
+                    "action_lock": "sword_swap",
+                    "walk_points": [],
+                }
+            },
+        )
+        self.assertNotIn("stuck_timeout", t_swap)
+        self.assertNotIn("no_walk_path", t_swap)
+
+        # 2) no_walk_path ignores non-walk locks ('', 'sword_swap', 'breakout')
+        for lock in ("", "sword_swap", "breakout"):
+            for i in range(3):
+                t, _ = evaluate_capture_triggers(
+                    now_mono=200.0 + i * 5.0,
+                    cur_thumb=thumb,
+                    state=state,
+                    cfg=cfg,
+                    live_data={
+                        "internal_state": {
+                            "running": True,
+                            "has_target": False,
+                            "action_lock": lock,
+                            "walk_points": [],
+                        },
+                        "last_action": {"reason": "Auto-MP (49%)"},
+                    },
+                )
+                self.assertNotIn("no_walk_path", t)
+
+        # no_walk_path DOES trigger during migrate when walk_points is empty for 2 ticks
+        live_mig = {
+            "internal_state": {
+                "running": True,
+                "has_target": False,
+                "action_lock": "migrate",
+                "walk_points": [],
+            },
+            "last_action": {"reason": "Migrando de sala (2 passos)"},
+        }
+        self.assertNotIn("no_walk_path", evaluate_capture_triggers(now_mono=230.0, cur_thumb=thumb, state=state, cfg=cfg, live_data=live_mig)[0])
+        self.assertIn("no_walk_path", evaluate_capture_triggers(now_mono=235.0, cur_thumb=thumb, state=state, cfg=cfg, live_data=live_mig)[0])
+
+        # 3) wall_avoid_loop ignores stale last_action.reason during normal training
+        for i in range(4):
+            t_tr, _ = evaluate_capture_triggers(
+                now_mono=260.0 + i * 5.0,
+                cur_thumb=thumb,
+                state=state,
+                cfg=cfg,
+                live_data={
+                    "internal_state": {
+                        "running": True,
+                        "has_target": True,
+                        "target_age_sec": 30.0,
+                        "walk_status": "",
+                        "action_lock": "",
+                    },
+                    "last_action": {"reason": "Parede -> desviando p/ frente/lado"},
+                },
+            )
+            self.assertNotIn("wall_avoid_loop", t_tr)
+
 
 if __name__ == "__main__":
     unittest.main()

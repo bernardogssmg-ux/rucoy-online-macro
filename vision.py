@@ -40,6 +40,8 @@ def is_safe_game_point(
 ) -> bool:
     if is_player_deadzone(x, y, w, h, tile_px):
         return False
+    if _is_hud_point(x, y, w, h):
+        return False
     x_min, y_min, x_max, y_max = SAFE_WALK_BOUNDS if for_walk else SAFE_CLICK_BOUNDS
     return w * x_min <= x <= w * x_max and h * y_min <= y <= h * y_max
 
@@ -102,6 +104,7 @@ class FrameAnalysis:
     stair_points: tuple[tuple[int, int], ...] = ()
     walk_openness: tuple[tuple[int, int], ...] = ()
     skill2_active: bool | None = None
+    is_dead_screen: bool = False
 
 
 _TILE_LIBRARY = None
@@ -1648,6 +1651,40 @@ def _is_obstacle_patch(
     if non_grout_cnt < 6:
         return (pit_cnt / count) >= 0.40
     if has_floor and (match_cnt / non_grout_cnt) < (0.56 if for_walk else 0.46):
+        if pit_cnt == 0:
+            r_ring = max(4, int(round(tile_px * 0.34)))
+            h_ring = r_ring // 2
+            ring_offs = (
+                (-r_ring, -r_ring), (-h_ring, -r_ring), (0, -r_ring), (h_ring, -r_ring), (r_ring, -r_ring),
+                (-r_ring, r_ring), (-h_ring, r_ring), (0, r_ring), (h_ring, r_ring), (r_ring, r_ring),
+                (-r_ring, -h_ring), (-r_ring, 0), (-r_ring, h_ring),
+                (r_ring, -h_ring), (r_ring, 0), (r_ring, h_ring),
+            )
+            ring_pits = 0
+            ring_ng = 0
+            ring_matches = 0
+            for ox, oy in ring_offs:
+                sx = min(w - 1, max(0, wx + ox))
+                sy = min(h - 1, max(0, wy + oy))
+                r, g, b = px[sx, sy]
+                mx = max(r, g, b)
+                mn = min(r, g, b)
+                sat = mx - mn
+                if mx < 24:
+                    ring_pits += 1
+                    break
+                if not floor_is_dark_neutral and 24 <= mx <= 44 and sat <= 10:
+                    continue
+                ring_ng += 1
+                for fr, fg, fb in allowed:
+                    dr = abs(r - fr)
+                    dg = abs(g - fg)
+                    db = abs(b - fb)
+                    if (dr + dg + db) <= l1_tol and max(dr, dg, db) <= ch_tol:
+                        ring_matches += 1
+                        break
+            if ring_pits == 0 and ring_ng >= 10 and (ring_matches / ring_ng) >= 0.85:
+                return False
         return True
     return False
 
@@ -1980,96 +2017,162 @@ def _find_back_button(
     x0 = max(0, w - int(round(tile_px * 1.60)))
     y1 = min(h, int(round(tile_px * 1.25)))
     roi = arr[0:y1, x0:w]
-    if roi.size == 0:
-        return None, False
-    mx = roi.max(axis=2).astype(np.int16)
-    mn = roi.min(axis=2).astype(np.int16)
-    luma = (roi[:, :, 0].astype(np.int16) + roi[:, :, 1].astype(np.int16) + roi[:, :, 2].astype(np.int16)) // 3
-    mask = (luma >= 135) & ((mx - mn) <= 28)
-    min_run = max(2, int(tile_px * 0.04))
-    xs = np.nonzero(mask.sum(axis=0) >= min_run)[0]
-    ys = np.nonzero(mask.sum(axis=1) >= min_run)[0]
-    if len(xs) == 0 or len(ys) == 0:
-        return None, False
-    bx1, bx2 = int(xs[0]), int(xs[-1])
-    by1, by2 = int(ys[0]), int(ys[-1])
-    bw, bh = bx2 - bx1 + 1, by2 - by1 + 1
-    if not (tile_px * 0.40 <= bw <= tile_px * 1.40 and tile_px * 0.30 <= bh <= tile_px * 1.15):
-        return None, False
-    sub_mask = mask[by1:by2 + 1, bx1:bx2 + 1]
-    if not (0.20 <= float(sub_mask.mean()) <= 0.78):
-        return None, False
-    if int(np.percentile(luma[by1:by2 + 1, bx1:bx2 + 1][sub_mask], 75)) < 175:
-        return None, False
-    non_arrow = ~mask
-    if not non_arrow.any() or float(luma[non_arrow].mean()) >= 95.0:
-        return None, False
+    primary_ok = roi.size > 0
+    btn_xy: tuple[int, int] | None = None
+    if primary_ok:
+        mx = roi.max(axis=2).astype(np.int16)
+        mn = roi.min(axis=2).astype(np.int16)
+        luma = (roi[:, :, 0].astype(np.int16) + roi[:, :, 1].astype(np.int16) + roi[:, :, 2].astype(np.int16)) // 3
+        mask = (luma >= 135) & ((mx - mn) <= 28)
+        min_run = max(2, int(tile_px * 0.04))
+        xs = np.nonzero(mask.sum(axis=0) >= min_run)[0]
+        ys = np.nonzero(mask.sum(axis=1) >= min_run)[0]
+        if len(xs) == 0 or len(ys) == 0:
+            primary_ok = False
+        else:
+            bx1, bx2 = int(xs[0]), int(xs[-1])
+            by1, by2 = int(ys[0]), int(ys[-1])
+            bw, bh = bx2 - bx1 + 1, by2 - by1 + 1
+            sub_mask = mask[by1:by2 + 1, bx1:bx2 + 1]
+            non_arrow = ~mask
+            if (
+                not (tile_px * 0.40 <= bw <= tile_px * 1.40 and tile_px * 0.30 <= bh <= tile_px * 1.15)
+                or not (0.20 <= float(sub_mask.mean()) <= 0.78)
+                or int(np.percentile(luma[by1:by2 + 1, bx1:bx2 + 1][sub_mask], 75)) < 175
+                or not non_arrow.any()
+                or float(luma[non_arrow].mean()) >= 95.0
+            ):
+                primary_ok = False
+            else:
+                lx0 = max(0, w - int(round(tile_px * 3.8)))
+                if x0 > lx0:
+                    left = arr[0:min(h, int(round(tile_px * 1.10))), lx0:x0]
+                    lmx = left.max(axis=2).astype(np.int16)
+                    lmn = left.min(axis=2).astype(np.int16)
+                    lluma = (left[:, :, 0].astype(np.int16) + left[:, :, 1].astype(np.int16) + left[:, :, 2].astype(np.int16)) // 3
+                    if float(((lluma >= 150) & ((lmx - lmn) <= 28)).mean()) >= 0.015:
+                        primary_ok = False
+                if primary_ok:
+                    btn_xy = (x0 + (bx1 + bx2) // 2, (by1 + by2) // 2)
 
-    lx0 = max(0, w - int(round(tile_px * 3.8)))
-    if x0 > lx0:
-        left = arr[0:min(h, int(round(tile_px * 1.10))), lx0:x0]
-        lmx = left.max(axis=2).astype(np.int16)
-        lmn = left.min(axis=2).astype(np.int16)
-        lluma = (left[:, :, 0].astype(np.int16) + left[:, :, 1].astype(np.int16) + left[:, :, 2].astype(np.int16)) // 3
-        if float(((lluma >= 150) & ((lmx - lmn) <= 28)).mean()) >= 0.015:
-            return None, False
+    if primary_ok and btn_xy is not None:
+        bx0 = max(0, int(w / 2.0 + 0.30 * tile_px))
+        bx_end = min(w, int(w / 2.0 + 7.0 * tile_px))
+        btns = arr[int(h * 0.25) : int(h * 0.78) : 2, bx0:bx_end:2].astype(np.int16)
+        if btns.size > 0:
+            br, bg, bb = btns[:, :, 0], btns[:, :, 1], btns[:, :, 2]
+            pink = float(((br >= 180) & (bb >= 180) & (bg >= 75) & (bg <= 170) & ((br - bg) >= 40) & ((bb - bg) >= 40)).mean())
+            green_b = float(((bg >= 145) & (br <= 55) & (bb <= 95) & ((bg - br) >= 100) & ((bg - bb) >= 65)).mean())
+            cyan_b = float(((bb >= 190) & (bg >= 140) & (br <= 105) & ((bb - br) >= 100)).mean())
+            yellow_b = float(((br >= 190) & (bg >= 190) & (bb <= 80) & ((br - bb) >= 120)).mean())
+            if green_b >= 0.06 and (int(pink >= 0.018) + int(cyan_b >= 0.018) + int(yellow_b >= 0.025)) >= 2:
+                return btn_xy, True
 
-    btn_xy = (x0 + (bx1 + bx2) // 2, (by1 + by2) // 2)
+        mx0, mx1 = int(w * 0.08), int(w * 0.92)
+        my0, my1 = int(h * 0.40), int(h * 0.60)
+        step = 2 if h >= 500 else 1
+        mid = arr[my0:my1:step, mx0:mx1:step]
+        if mid.size > 0:
+            mmx = mid.max(axis=2).astype(np.int16)
+            mmn = mid.min(axis=2).astype(np.int16)
+            white = (mmn >= 200) & ((mmx - mmn) <= 28)
+            min_span = int(w * 0.22)
+            text_rows = 0
+            for ri in np.nonzero(white.sum(axis=1) >= 8)[0].tolist():
+                row = white[ri]
+                nz = np.nonzero(row)[0]
+                span_cols = int(nz[-1] - nz[0]) + 1
+                span_px = (span_cols - 1) * step
+                if span_px < min_span:
+                    continue
+                rfill = float(nz.size) / float(span_cols)
+                if not (0.12 <= rfill <= 0.78):
+                    continue
+                runs = int(np.count_nonzero(row[1:] & ~row[:-1])) + int(row[0])
+                if runs < 8:
+                    continue
+                center_x = mx0 + ((int(nz[0]) + int(nz[-1])) / 2.0) * step
+                if abs(center_x - w / 2.0) > w * 0.14:
+                    continue
+                text_rows += 1
+                if text_rows >= 2:
+                    return btn_xy, False
+        # Fallback para modais curtos (ex.: "New Title") com botao "Close" branco no canto inferior direito
+        cx0, cx1 = int(w * 0.78), int(w * 0.96)
+        cy0, cy1 = int(h * 0.70), int(h * 0.86)
+        c_roi = arr[cy0:cy1, cx0:cx1]
+        if c_roi.size > 0:
+            cmn = c_roi.min(axis=2).astype(np.int16)
+            cmx = c_roi.max(axis=2).astype(np.int16)
+            c_white = (cmn >= 200) & ((cmx - cmn) <= 28)
+            c_rows = np.nonzero(c_white.sum(axis=1) >= int(w * 0.08))[0]
+            if c_rows.size >= 2 and (int(c_rows[-1]) - int(c_rows[0])) >= int(h * 0.04):
+                return btn_xy, False
 
-    bx0 = max(0, int(w / 2.0 + 0.30 * tile_px))
-    bx_end = min(w, int(w / 2.0 + 7.0 * tile_px))
-    btns = arr[int(h * 0.25) : int(h * 0.78) : 2, bx0:bx_end:2].astype(np.int16)
-    if btns.size > 0:
-        br, bg, bb = btns[:, :, 0], btns[:, :, 1], btns[:, :, 2]
-        pink = float(((br >= 180) & (bb >= 180) & (bg >= 75) & (bg <= 170) & ((br - bg) >= 40) & ((bb - bg) >= 40)).mean())
-        green_b = float(((bg >= 145) & (br <= 55) & (bb <= 95) & ((bg - br) >= 100) & ((bg - bb) >= 65)).mean())
-        cyan_b = float(((bb >= 190) & (bg >= 140) & (br <= 105) & ((bb - br) >= 100)).mean())
-        yellow_b = float(((br >= 190) & (bg >= 190) & (bb <= 80) & ((br - bb) >= 120)).mean())
-        if green_b >= 0.06 and (int(pink >= 0.018) + int(cyan_b >= 0.018) + int(yellow_b >= 0.025)) >= 2:
-            return btn_xy, True
-
-    mx0, mx1 = int(w * 0.08), int(w * 0.92)
-    my0, my1 = int(h * 0.40), int(h * 0.60)
-    step = 2 if h >= 500 else 1
-    mid = arr[my0:my1:step, mx0:mx1:step]
-    if mid.size == 0:
-        return None, False
-    mmx = mid.max(axis=2).astype(np.int16)
-    mmn = mid.min(axis=2).astype(np.int16)
-    white = (mmn >= 200) & ((mmx - mmn) <= 28)
-    min_span = int(w * 0.22)
-    text_rows = 0
-    for ri in np.nonzero(white.sum(axis=1) >= 8)[0].tolist():
-        row = white[ri]
-        nz = np.nonzero(row)[0]
-        span_cols = int(nz[-1] - nz[0]) + 1
-        span_px = (span_cols - 1) * step
-        if span_px < min_span:
-            continue
-        rfill = float(nz.size) / float(span_cols)
-        if not (0.12 <= rfill <= 0.78):
-            continue
-        runs = int(np.count_nonzero(row[1:] & ~row[:-1])) + int(row[0])
-        if runs < 8:
-            continue
-        center_x = mx0 + ((int(nz[0]) + int(nz[-1])) / 2.0) * step
-        if abs(center_x - w / 2.0) > w * 0.14:
-            continue
-        text_rows += 1
-        if text_rows >= 2:
-            return btn_xy, False
-    # Fallback para modais curtos (ex.: "New Title") com botao "Close" branco no canto inferior direito
-    cx0, cx1 = int(w * 0.78), int(w * 0.96)
-    cy0, cy1 = int(h * 0.70), int(h * 0.86)
-    c_roi = arr[cy0:cy1, cx0:cx1]
-    if c_roi.size > 0:
-        cmn = c_roi.min(axis=2).astype(np.int16)
-        cmx = c_roi.max(axis=2).astype(np.int16)
-        c_white = (cmn >= 200) & ((cmx - cmn) <= 28)
-        c_rows = np.nonzero(c_white.sum(axis=1) >= int(w * 0.08))[0]
-        if c_rows.size >= 2 and (int(c_rows[-1]) - int(c_rows[0])) >= int(h * 0.04):
-            return btn_xy, False
+    # Detector secundario com ROI apertada e teto de luminancia p/ overlays (Minimap, Settings/Stats, Session, Chat, Item Use/Drop)
+    tx0 = max(0, w - int(round(tile_px * 1.18)))
+    ty1 = min(h, int(round(tile_px * 1.05)))
+    troi = arr[0:ty1, tx0:w]
+    if troi.size > 0:
+        tmx = troi.max(axis=2).astype(np.int16)
+        tmn = troi.min(axis=2).astype(np.int16)
+        tluma = (troi[:, :, 0].astype(np.int16) + troi[:, :, 1].astype(np.int16) + troi[:, :, 2].astype(np.int16)) // 3
+        tmask = (tluma >= 135) & (tluma <= 236) & ((tmx - tmn) <= 28)
+        tmin_run = max(2, int(tile_px * 0.04))
+        txs = np.nonzero(tmask.sum(axis=0) >= tmin_run)[0]
+        tys = np.nonzero(tmask.sum(axis=1) >= tmin_run)[0]
+        if len(txs) > 0 and len(tys) > 0:
+            tbx1, tbx2 = int(txs[0]), int(txs[-1])
+            tby1, tby2 = int(tys[0]), int(tys[-1])
+            tbw, tbh = tbx2 - tbx1 + 1, tby2 - tby1 + 1
+            tsub = tmask[tby1 : tby2 + 1, tbx1 : tbx2 + 1]
+            tnon = ~tmask & (tmx < 240)
+            if (
+                tile_px * 0.45 <= tbw <= tile_px * 1.05
+                and tile_px * 0.35 <= tbh <= tile_px * 0.92
+                and 0.20 <= float(tsub.mean()) <= 0.68
+                and int(np.percentile(tluma[tby1 : tby2 + 1, tbx1 : tbx2 + 1][tsub], 75)) >= 170
+                and tnon.any()
+                and float(tluma[tnon].mean()) < 110.0
+            ):
+                tight_btn_xy = (tx0 + (tbx1 + tbx2) // 2, (tby1 + tby2) // 2)
+                topb = arr[0 : int(h * 0.24) : 2, int(w * 0.05) : int(w * 0.90) : 2]
+                if topb.size > 0:
+                    top_white_frac = float(((topb[:, :, 0] >= 235) & (topb[:, :, 1] >= 235) & (topb[:, :, 2] >= 235)).mean())
+                    if top_white_frac >= 0.05:
+                        if top_white_frac >= 0.07:
+                            return tight_btn_xy, False
+                        pf = arr[int(h * 0.12) : int(h * 0.90) : 2, int(w * 0.10) : int(w * 0.90) : 2]
+                        if pf.size > 0:
+                            pf_white = float(((pf[:, :, 0] >= 235) & (pf[:, :, 1] >= 235) & (pf[:, :, 2] >= 235)).mean())
+                            pf_dark = float((pf.max(axis=2) < 25).mean())
+                            if pf_white >= 0.05 and pf_dark >= 0.12:
+                                return tight_btn_xy, False
+                use_r = arr[int(h * 0.62) : int(h * 0.80) : 2, int(w * 0.25) : int(w * 0.48) : 2].astype(np.int16)
+                drp_r = arr[int(h * 0.62) : int(h * 0.80) : 2, int(w * 0.51) : int(w * 0.75) : 2].astype(np.int16)
+                if use_r.size > 0 and drp_r.size > 0:
+                    use_g = float(((use_r[:, :, 1] >= 140) & (use_r[:, :, 0] <= 70) & (use_r[:, :, 2] <= 90) & ((use_r[:, :, 1] - use_r[:, :, 0]) >= 90)).mean())
+                    drp_red = float(((drp_r[:, :, 0] >= 170) & (drp_r[:, :, 1] <= 105) & (drp_r[:, :, 2] <= 95) & ((drp_r[:, :, 0] - drp_r[:, :, 1]) >= 80)).mean())
+                    if use_g >= 0.15 and drp_red >= 0.15:
+                        return tight_btn_xy, False
     return None, False
+
+
+def _detect_death_screen(arr: np.ndarray, w: int, h: int) -> bool:
+    """Detecta a tela 'You are dead' com botao verde 'Respawn' centralizado."""
+    rsp_r = arr[int(h * 0.58) : int(h * 0.75) : 2, int(w * 0.38) : int(w * 0.62) : 2].astype(np.int16)
+    ttl_r = arr[int(h * 0.25) : int(h * 0.44) : 2, int(w * 0.28) : int(w * 0.72) : 2]
+    rgt_r = arr[int(h * 0.58) : int(h * 0.75) : 2, int(w * 0.55) : int(w * 0.78) : 2].astype(np.int16)
+    if rsp_r.size == 0 or ttl_r.size == 0 or rgt_r.size == 0:
+        return False
+    rsp_g = float(((rsp_r[:, :, 1] >= 140) & (rsp_r[:, :, 0] <= 70) & (rsp_r[:, :, 2] <= 90) & ((rsp_r[:, :, 1] - rsp_r[:, :, 0]) >= 90)).mean())
+    if rsp_g < 0.18:
+        return False
+    ttl_w = float(((ttl_r[:, :, 0] >= 210) & (ttl_r[:, :, 1] >= 210) & (ttl_r[:, :, 2] >= 210)).mean())
+    if ttl_w < 0.04:
+        return False
+    drp_red = float(((rgt_r[:, :, 0] >= 170) & (rgt_r[:, :, 1] <= 105) & (rgt_r[:, :, 2] <= 95) & ((rgt_r[:, :, 0] - rgt_r[:, :, 1]) >= 80)).mean())
+    return drp_red < 0.08
 
 
 def _detect_exhausted_banner(arr: np.ndarray, w: int, h: int) -> bool:
@@ -2392,6 +2495,22 @@ def analyze_frame(img: Image.Image, detect_pk: bool = True) -> FrameAnalysis:
                 hud_present=False,
                 back_button=back_btn,
                 player_menu_open=player_menu,
+            )
+        if _detect_death_screen(arr, w, h):
+            return FrameAnalysis(
+                width=orig_w,
+                height=orig_h,
+                tile_px=orig_h / 9.0,
+                has_target=False,
+                target_box=None,
+                target_dist=None,
+                target_hp_pct=None,
+                enemies=[],
+                player_hp=0.0,
+                player_mp=0.0,
+                is_black_frame=False,
+                hud_present=False,
+                is_dead_screen=True,
             )
 
     ex0, ex1 = int(w * 0.02), int(w * 0.99)

@@ -4271,6 +4271,161 @@ class TestBackgroundIO(unittest.TestCase):
         self.assertEqual(eng2.action_lock, "breakout")
         self.assertIn("Preso entre mobs", act_nw.reason)
 
+    def test_hud_top_right_rejected_by_is_safe_game_point(self) -> None:
+        w, h = 1213, 682
+        t = h / 9.0
+        self.assertFalse(is_safe_game_point(w * 0.72, h * 0.125, w, h, t, for_walk=False))
+        self.assertFalse(is_safe_game_point(w * 0.72, h * 0.125, w, h, t, for_walk=True))
+        self.assertTrue(is_safe_game_point(w * 0.72, h * 0.20, w, h, t, for_walk=True))
+
+    def test_overlays_closed_and_death_screen_detected(self) -> None:
+        w, h = 866, 487
+        t = h / 9.0
+
+        def _draw_arrow(dr: ImageDraw.ImageDraw) -> None:
+            x0 = w - round(t * 0.92)
+            dr.polygon([
+                (x0, 22), (x0 + 18, 6), (x0 + 18, 16), (x0 + 42, 20),
+                (x0 + 42, 34), (x0 + 32, 34), (x0 + 30, 26), (x0 + 18, 26), (x0 + 18, 38),
+            ], fill=(201, 201, 201))
+
+        # 1) Synthetic minimap overlay with bright white walls right behind arrow
+        im_map = Image.new("RGB", (w, h), (20, 24, 30))
+        dm = ImageDraw.Draw(im_map)
+        for ry in range(10, h - 10, 40):
+            dm.rectangle([80, ry, w - 90, ry + 8], fill=(250, 250, 250))
+        dm.rectangle([w - 10, 0, w, int(t * 0.95)], fill=(250, 250, 250))
+        _draw_arrow(dm)
+        res_map = analyze_frame(im_map)
+        self.assertFalse(res_map.hud_present)
+        self.assertFalse(res_map.is_dead_screen)
+        self.assertIsNotNone(res_map.back_button)
+
+        # 2) Synthetic settings/stats menu overlay
+        im_cfg = Image.new("RGB", (w, h), (25, 25, 30))
+        dc = ImageDraw.Draw(im_cfg)
+        for bx in (70, 250, 430, 610):
+            dc.rectangle([bx, 20, bx + 130, 62], fill=(245, 245, 245))
+            dc.rectangle([bx, 72, bx + 130, 108], fill=(245, 245, 245))
+        _draw_arrow(dc)
+        res_cfg = analyze_frame(im_cfg)
+        self.assertFalse(res_cfg.is_dead_screen)
+        self.assertIsNotNone(res_cfg.back_button)
+
+        # 3) Synthetic item Use/Drop modal
+        im_item = Image.new("RGB", (w, h), (35, 30, 20))
+        di = ImageDraw.Draw(im_item)
+        di.rectangle([int(w * 0.27), int(h * 0.64), int(w * 0.46), int(h * 0.77)], fill=(20, 185, 70))
+        di.rectangle([int(w * 0.53), int(h * 0.64), int(w * 0.73), int(h * 0.77)], fill=(215, 75, 65))
+        _draw_arrow(di)
+        res_item = analyze_frame(im_item)
+        self.assertFalse(res_item.is_dead_screen)
+        self.assertIsNotNone(res_item.back_button)
+
+        # 4) Synthetic death screen ("You are dead" + green "Respawn" button)
+        im_dead = Image.new("RGB", (w, h), (30, 35, 42))
+        dd = ImageDraw.Draw(im_dead)
+        dd.rectangle([int(w * 0.30), int(h * 0.28), int(w * 0.70), int(h * 0.38)], fill=(240, 240, 240))
+        dd.rectangle([int(w * 0.40), int(h * 0.60), int(w * 0.60), int(h * 0.73)], fill=(25, 190, 75))
+        res_dead = analyze_frame(im_dead)
+        self.assertTrue(res_dead.is_dead_screen)
+        self.assertIsNone(res_dead.back_button)
+        eng = TrainerEngine(MacroConfig())
+        eng._migrate_steps_left = 5
+        eng._breakout = True
+        act_dead = eng.step(res_dead, now=5.0)
+        self.assertEqual(act_dead.kind, "none")
+        self.assertTrue(act_dead.alert)
+        self.assertIn("morreu", act_dead.reason)
+        self.assertEqual(eng.action_lock, "")
+
+    def test_is_obstacle_patch_allows_centered_loot_blocks_large_prop(self) -> None:
+        from vision import _is_obstacle_patch
+
+        w, h = 864, 486
+        t = h / 9.0
+        floor = (54, 72, 88)
+        im = Image.new("RGB", (w, h), floor)
+        dr = ImageDraw.Draw(im)
+        # Small centered loot (gold coins) inside tile at (-1, 0)
+        lx, ly = int(w / 2 - t), int(h / 2)
+        dr.rectangle([lx - 10, ly - 10, lx + 10, ly + 10], fill=(235, 200, 30))
+        # Large solid prop filling most of tile at (+1, 0)
+        vx, vy = int(w / 2 + t), int(h / 2)
+        dr.rectangle([vx - 24, vy - 24, vx + 24, vy + 24], fill=(130, 85, 45))
+        px = im.load()
+        self.assertFalse(_is_obstacle_patch(px, w, h, lx, ly, t, (floor,), for_walk=True))
+        self.assertTrue(_is_obstacle_patch(px, w, h, vx, vy, t, (floor,), for_walk=True))
+
+    def test_exhaust_boxed_by_enemies_triggers_breakout_and_flicker_walk_blocked(self) -> None:
+        # 1) walk_box flickering off with zero terrain motion returns 'blocked'
+        eng_w = TrainerEngine(MacroConfig())
+        f0 = FrameAnalysis(
+            width=866, height=487, tile_px=54.1, has_target=False,
+            target_box=None, target_dist=None, target_hp_pct=None, enemies=[],
+            player_hp=1.0, player_mp=1.0, is_black_frame=False,
+            terrain_sig=(50,) * 160, walk_box=(400, 200, 450, 250),
+        )
+        eng_w._begin_walk_track(f0, 600, 243, now=1.0, travel=True)
+        eng_w._walk_moving = True
+        eng_w._walk_peak_motion = 8.0  # stale noise peak
+        self.assertEqual(eng_w._check_walk_state(f0, now=1.10), "walking")
+        f1 = FrameAnalysis(
+            width=866, height=487, tile_px=54.1, has_target=False,
+            target_box=None, target_dist=None, target_hp_pct=None, enemies=[],
+            player_hp=1.0, player_mp=1.0, is_black_frame=False,
+            terrain_sig=(50,) * 160, walk_box=None,
+        )
+        self.assertEqual(eng_w._check_walk_state(f1, now=1.25), "blocked")
+
+        # 2) Boxed in by wall + East/South adjacent enemies with walk_points=() enters breakout instead of walking through
+        eng_b = TrainerEngine(MacroConfig(mode="melee", migrate_on_exhaust=True, strong_sword=True))
+        cx, cy, t = 433.0, 243.5, 54.1
+        e_south = Enemy(x=int(cx), y=int(cy + t), dist_tiles=1.0, hp_pct=1.0, bar_bbox=(400, 270, 466, 276))
+        e_east = Enemy(x=int(cx + t), y=int(cy), dist_tiles=1.0, hp_pct=1.0, bar_bbox=(454, 216, 520, 222))
+        blocked_nw = (
+            (int(cx), int(cy - t)),
+            (int(cx - t), int(cy)),
+            (int(cx - t), int(cy - t)),
+            (int(cx + t), int(cy - t)),
+            (int(cx - t), int(cy + t)),
+        )
+        f_box = FrameAnalysis(
+            width=866, height=487, tile_px=t, has_target=False,
+            target_box=None, target_dist=None, target_hp_pct=None,
+            enemies=[e_south, e_east], player_hp=1.0, player_mp=1.0,
+            is_black_frame=False, hud_present=True, is_exhausted_msg=True,
+            walk_points=(), blocked_points=blocked_nw,
+            training_sword_equipped=True, terrain_sig=(50,) * 160,
+        )
+        act_b = eng_b.step(f_box, now=10.0)
+        self.assertEqual(eng_b.action_lock, "breakout")
+        self.assertIn("Preso entre mobs", act_b.reason)
+
+    def test_alternating_phantom_slots_blacklisted(self) -> None:
+        eng = TrainerEngine(MacroConfig(mode="melee", click_cooldown=0.1, same_mob_retry_sec=0.1))
+        cx, cy, t = 433, 243, 54.1
+        e_up = Enemy(x=cx, y=int(cy - t), dist_tiles=1.0, hp_pct=0.02, bar_bbox=(400, 160, 466, 166))
+        e_dn = Enemy(x=cx, y=int(cy + t), dist_tiles=1.0, hp_pct=0.02, bar_bbox=(400, 270, 466, 276))
+
+        def _frame(enemies_list: list[Enemy]) -> FrameAnalysis:
+            return FrameAnalysis(
+                width=866, height=487, tile_px=t, has_target=False,
+                target_box=None, target_dist=None, target_hp_pct=None,
+                enemies=enemies_list, player_hp=1.0, player_mp=1.0,
+                is_black_frame=False, hud_present=True, terrain_sig=(50,) * 160,
+            )
+
+        clicked = []
+        ts = 1.0
+        for seq in ([e_up], [e_dn], [e_up], [e_dn], [e_up, e_dn]):
+            act = eng.step(_frame(seq), now=ts)
+            clicked.append((act.kind, act.y, act.reason))
+            ts += 0.5
+        # After 2 clicks on e_up and 2 clicks on e_dn, both slots must be blacklisted on the 5th step
+        self.assertEqual(len(eng._blacklist), 2)
+        self.assertNotEqual(clicked[-1][2], "Atacar (1.0t, HP 2%)")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
