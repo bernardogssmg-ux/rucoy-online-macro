@@ -12,7 +12,6 @@ from PIL import Image
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 CANDIDATE_ADB_PATHS = (
-    r"C:\Users\Bernardo\.gemini\antigravity\scratch\projetor-controle\scrcpy-win64-v5.0.1\adb.exe",
     r"C:\Program Files\Google\Play Games\current\emulator\adb.exe",
     r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe",
     r"C:\LDPlayer\LDPlayer9\adb.exe",

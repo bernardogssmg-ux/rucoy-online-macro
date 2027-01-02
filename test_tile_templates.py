@@ -227,12 +227,12 @@ class TestTileTemplates(unittest.TestCase):
             )
 
     def test_djinn_templates_classify_earth_mud_transitions_trees_and_blue_fireballs(self) -> None:
-        upl = r'C:\Users\Bernardo\.gemini\antigravity\brain\e208e764-7267-4fdf-8a63-88f25abf49e4\.user_uploaded'
-        img1_p = os.path.join(upl, 'media_1798599283767_d87ccf26.jpg')
-        img2_p = os.path.join(upl, 'media_1798599348660_b9655665.jpg')
-        img3_p = os.path.join(upl, 'media_1798599358123_98a92b50.png')
-        img4_p = os.path.join(upl, 'media_1798599374261_a9ed756f.png')
-        if not all(os.path.isfile(p) for p in (img1_p, img2_p, img3_p, img4_p)):
+        upl = os.environ.get('RUCOY_TEST_FIXTURES_DIR', '')
+        img1_p = os.path.join(upl, 'media_1798599283767_d87ccf26.jpg') if upl else ''
+        img2_p = os.path.join(upl, 'media_1798599348660_b9655665.jpg') if upl else ''
+        img3_p = os.path.join(upl, 'media_1798599358123_98a92b50.png') if upl else ''
+        img4_p = os.path.join(upl, 'media_1798599374261_a9ed756f.png') if upl else ''
+        if not upl or not all(os.path.isfile(p) for p in (img1_p, img2_p, img3_p, img4_p)):
             self.skipTest('Uploaded Djinn screenshots not available')
 
         lib = vision.reload_tile_library()
@@ -284,9 +284,9 @@ class TestTileTemplates(unittest.TestCase):
         self.assertFalse(vision._is_blue_spell_patch(lake.load(), 100, 100, 50, 50, 76.0))
 
     def test_djinn_dual_floor_palette_unblocks_all_earth_mud_seams(self) -> None:
-        upl = r'C:\Users\Bernardo\.gemini\antigravity\brain\e208e764-7267-4fdf-8a63-88f25abf49e4\.user_uploaded'
-        img1_p = os.path.join(upl, 'media_1798599283767_d87ccf26.jpg')
-        if not os.path.isfile(img1_p):
+        upl = os.environ.get('RUCOY_TEST_FIXTURES_DIR', '')
+        img1_p = os.path.join(upl, 'media_1798599283767_d87ccf26.jpg') if upl else ''
+        if not upl or not os.path.isfile(img1_p):
             self.skipTest('Uploaded Djinn screenshot not available')
 
         lib = vision.reload_tile_library()

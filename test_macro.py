@@ -18,15 +18,16 @@ import adb_io
 import macro
 import win32_io
 
+_FIXTURES_DIR = os.environ.get("RUCOY_TEST_FIXTURES_DIR", "")
 REAL_SCREENSHOT = (
-    r"C:\Users\Bernardo\.gemini\antigravity\brain"
-    r"\b1bd9989-6f95-45b5-b5da-6652d4344f42\.user_uploaded"
-    r"\media_1796751677464_66a29726.jpg"
+    os.path.join(_FIXTURES_DIR, "media_1796751677464_66a29726.jpg")
+    if _FIXTURES_DIR
+    else ""
 )
 REAL_SLIVER_CROP = (
-    r"C:\Users\Bernardo\.gemini\antigravity\brain"
-    r"\b1bd9989-6f95-45b5-b5da-6652d4344f42\.user_uploaded"
-    r"\media_1796778441369_21e55a07.png"
+    os.path.join(_FIXTURES_DIR, "media_1796778441369_21e55a07.png")
+    if _FIXTURES_DIR
+    else ""
 )
 
 
@@ -1028,11 +1029,11 @@ class TestEngine(unittest.TestCase):
         self.assertLessEqual(abs(res_pm_hi.back_button[1] - round(19 * 1080 / 573)), 10)
 
         real_modal = (
-            r"C:\Users\Bernardo\.gemini\antigravity\brain"
-            r"\d3c8625a-5f4a-43aa-83d0-a454f67470c1\.user_uploaded"
-            r"\media_1797886870332_791ca3f9.jpg"
+            os.path.join(_FIXTURES_DIR, "media_1797886870332_791ca3f9.jpg")
+            if _FIXTURES_DIR
+            else ""
         )
-        if os.path.exists(real_modal):
+        if real_modal and os.path.exists(real_modal):
             res_rm = analyze_frame(Image.open(real_modal))
             self.assertFalse(res_rm.hud_present)
             self.assertTrue(res_rm.player_menu_open)
@@ -1064,12 +1065,9 @@ class TestEngine(unittest.TestCase):
         self.assertTrue(any(e.x > 800 and e.y > 400 for e in res_gn.enemies))
         self.assertTrue(any(650 <= e.x <= 720 and 300 <= e.y <= 380 for e in res_gn.enemies))
 
-        base_up = (
-            r"C:\Users\Bernardo\.gemini\antigravity\brain"
-            r"\d3c8625a-5f4a-43aa-83d0-a454f67470c1\.user_uploaded"
-        )
-        real_green = os.path.join(base_up, "media_1797887069826_c1c354a4.png")
-        if os.path.exists(real_green):
+        base_up = _FIXTURES_DIR
+        real_green = os.path.join(base_up, "media_1797887069826_c1c354a4.png") if base_up else ""
+        if real_green and os.path.exists(real_green):
             canvas = _blank_hud_frame(1213, 682)
             canvas.paste(Image.open(real_green).convert("RGB"), (350, 220))
             res_rg = analyze_frame(canvas)
@@ -1087,20 +1085,20 @@ class TestEngine(unittest.TestCase):
                 arr_c[220 + crop.height - 1 + dy, 350 : 350 + crop.width] = crop_arr[-1]
             return analyze_frame(Image.fromarray(arr_c))
 
-        real_gold = os.path.join(base_up, "media_1797888318450_983cd023.png")
-        if os.path.exists(real_gold):
+        real_gold = os.path.join(base_up, "media_1797888318450_983cd023.png") if base_up else ""
+        if real_gold and os.path.exists(real_gold):
             res_go = _paste_name_crop(real_gold)
             self.assertEqual(res_go.enemies, [])
             self.assertEqual(len(res_go.player_points), 1)
 
-        real_green2 = os.path.join(base_up, "media_1797888360244_f534366d.png")
-        if os.path.exists(real_green2):
+        real_green2 = os.path.join(base_up, "media_1797888360244_f534366d.png") if base_up else ""
+        if real_green2 and os.path.exists(real_green2):
             res_g2 = _paste_name_crop(real_green2)
             self.assertEqual(res_g2.enemies, [])
             self.assertEqual(len(res_g2.player_points), 1)
 
-        real_purple = os.path.join(base_up, "media_1797888462451_aaeb5763.png")
-        if os.path.exists(real_purple):
+        real_purple = os.path.join(base_up, "media_1797888462451_aaeb5763.png") if base_up else ""
+        if real_purple and os.path.exists(real_purple):
             res_pu = _paste_name_crop(real_purple)
             self.assertEqual(len(res_pu.enemies), 1)
             self.assertEqual(res_pu.player_points, ())
@@ -2219,11 +2217,11 @@ class TestBackgroundIO(unittest.TestCase):
 
         # 5) Real uploaded screenshot (if present on disk)
         real_far_away = (
-            r"C:\Users\Bernardo\.gemini\antigravity\brain"
-            r"\43bb173f-8e10-47fc-897a-2ebd4f044365\.user_uploaded"
-            r"\media_1797654045806_88f6a734.jpg"
+            os.path.join(_FIXTURES_DIR, "media_1797654045806_88f6a734.jpg")
+            if _FIXTURES_DIR
+            else ""
         )
-        if os.path.exists(real_far_away):
+        if real_far_away and os.path.exists(real_far_away):
             res_real = analyze_frame(Image.open(real_far_away))
             self.assertIsNotNone(res_real.back_button)
             self.assertLessEqual(abs(res_real.back_button[0] - 988), 5)
